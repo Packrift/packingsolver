@@ -3,6 +3,7 @@
 #include "optimizationtools/utils/utils.hpp"
 
 #include <algorithm>
+#include <ostream>
 #include <unordered_set>
 
 using namespace packingsolver;
@@ -11,6 +12,19 @@ using namespace packingsolver::box;
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////// Internals ///////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
+
+std::ostream& packingsolver::box::operator<<(std::ostream& os, const Block& block)
+{
+    os << "x " << block.box.x
+       << " y " << block.box.y
+       << " z " << block.box.z
+       << " allocated_volume " << block.allocated_volume
+       << " fill_rate " << block.fill_rate()
+       << " item_copies";
+    for (const auto& item_copy: block.item_copies)
+        os << " " << item_copy.first << "*" << item_copy.second;
+    return os;
+}
 
 namespace
 {
@@ -39,9 +53,12 @@ struct BlockKeyHasher
 
 struct BlockKeyEqual
 {
-    bool operator()(const BlockKey& a, const BlockKey& b) const
+    bool operator()(
+            const BlockKey& block_1,
+            const BlockKey& block_2) const
     {
-        return a.box == b.box && a.item_copies == b.item_copies;
+        return block_1.box == block_2.box
+            && block_1.item_copies == block_2.item_copies;
     }
 };
 
@@ -52,13 +69,40 @@ BlockKey make_key(const Block& block)
     return {block.box, block.item_copies};
 }
 
+bool is_valid_item_copies(
+    const std::vector<std::pair<ItemTypeId, ItemPos>>& item_copies_1,
+    const std::vector<std::pair<ItemTypeId, ItemPos>>& item_copies_2,
+    const Instance& instance)
+{
+    auto it1 = item_copies_1.begin();
+    auto it2 = item_copies_2.begin();
+    while (it1 != item_copies_1.end() || it2 != item_copies_2.end()) {
+        ItemTypeId item_type_id;
+        ItemPos copies;
+        if (it1 == item_copies_1.end()) {
+            item_type_id = it2->first; copies = it2->second; ++it2;
+        } else if (it2 == item_copies_2.end()) {
+            item_type_id = it1->first; copies = it1->second; ++it1;
+        } else if (it1->first < it2->first) {
+            item_type_id = it1->first; copies = it1->second; ++it1;
+        } else if (it1->first > it2->first) {
+            item_type_id = it2->first; copies = it2->second; ++it2;
+        } else {
+            item_type_id = it1->first; copies = it1->second + it2->second; ++it1; ++it2;
+        }
+        if (copies > instance.item_type(item_type_id).copies)
+            return false;
+    }
+    return true;
+}
+
 /**
  * Merge two sorted sparse item_copies vectors and check quantity constraints.
  *
  * Returns {true, merged} if all merged counts are within instance limits,
  * {false, {}} otherwise.
  */
-std::pair<bool, std::vector<std::pair<ItemTypeId, ItemPos>>> merge_item_copies(
+std::vector<std::pair<ItemTypeId, ItemPos>> merge_item_copies(
     const std::vector<std::pair<ItemTypeId, ItemPos>>& item_copies_1,
     const std::vector<std::pair<ItemTypeId, ItemPos>>& item_copies_2,
     const Instance& instance)
@@ -80,11 +124,9 @@ std::pair<bool, std::vector<std::pair<ItemTypeId, ItemPos>>> merge_item_copies(
         } else {
             item_type_id = it1->first; copies = it1->second + it2->second; ++it1; ++it2;
         }
-        if (copies > instance.item_type(item_type_id).copies)
-            return {false, {}};
         result.push_back({item_type_id, copies});
     }
-    return {true, result};
+    return result;
 }
 
 
@@ -170,16 +212,15 @@ std::vector<Block> compute_blocks_for_bin(
             for (const Block& existing_block: blocks) {
                 if (limit_reached)
                     break;
-                auto merged = merge_item_copies(
-                    previous_block.item_copies,
-                    existing_block.item_copies,
-                    instance);
-                if (!merged.first)
+                if (!is_valid_item_copies(
+                            previous_block.item_copies,
+                            existing_block.item_copies,
+                            instance)) {
                     continue;
+                }
                 for (Direction direction: {Direction::X, Direction::Y, Direction::Z}) {
                     Block combined;
                     combined.allocated_volume = previous_block.allocated_volume + existing_block.allocated_volume;
-                    combined.item_copies = merged.second;
                     switch (direction) {
                     case Direction::X:
                         combined.box.x = previous_block.box.x + existing_block.box.x;
@@ -200,9 +241,15 @@ std::vector<Block> compute_blocks_for_bin(
                     }
                     if (!is_valid_block(combined, bin_type, parameters.minimum_fill_rate))
                         continue;
-                    BlockKey key = make_key(combined);
+                    BlockKey key;
+                    key.box = combined.box;
+                    key.item_copies = merge_item_copies(
+                            previous_block.item_copies,
+                            existing_block.item_copies,
+                            instance);
                     if (seen.count(key))
                         continue;
+                    combined.item_copies = key.item_copies;
                     combined.items = previous_block.items;
                     for (const SolutionItem& item: existing_block.items) {
                         SolutionItem shifted = item;
@@ -239,6 +286,9 @@ std::vector<Block> compute_blocks_for_bin(
             blocks.end(),
             block_allocated_volume_greater);
     }
+
+    //for (const Block& block: blocks)
+    //    std::cout << block << std::endl;
 
     return blocks;
 }

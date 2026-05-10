@@ -40,6 +40,8 @@ struct Block
     double fill_rate() const { return (double)allocated_volume / box.volume(); }
 };
 
+std::ostream& operator<<(std::ostream& os, const Block& block);
+
 /**
  * Parameters for compute_blocks().
  */
@@ -52,7 +54,7 @@ struct BlockParameters
      * Minimum fill rate ε: blocks whose fill_rate < minimum_fill_rate are
      * discarded.  0.0 disables the check (accept all blocks).
      */
-    double minimum_fill_rate = 0.0;
+    double minimum_fill_rate = 0.98;
 };
 
 /**
